@@ -233,6 +233,7 @@ const char *wifiOpen(char *ssid, size_t ssidLen, char *pass, size_t passLen) {
     WiFi.mode(WIFI_OFF);
     return "point d'acces refuse";
   }
+  WiFi.setTxPower(WIFI_TX_POWER);
   Serial.printf("[WIFI] Point d'acces %s ouvert\n", s_ssid);
   s_open = true;
   s_closeRequest = false;

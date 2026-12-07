@@ -101,6 +101,7 @@ void bleStart() {
 
   NimBLEDevice::init(s_name);
   NimBLEDevice::setMTU(517);
+  NimBLEDevice::setPower(BLE_TX_POWER_DBM);
 
   s_server = NimBLEDevice::createServer();
   s_server->setCallbacks(new ServerCb());
@@ -127,8 +128,8 @@ void bleStart() {
   adv->setMinInterval(BLE_ADV_INTERVAL_MS * 1000 / 625);
   adv->setMaxInterval(BLE_ADV_INTERVAL_MS * 1000 / 625 + 16);
   bool ok = adv->start();
-  Serial.printf("[BLE] Adresse %s, annonce %s : %s\n", NimBLEDevice::getAddress().toString().c_str(),
-                ok ? "demarree" : "EN ECHEC", s_name);
+  Serial.printf("[BLE] Adresse %s, puissance %d dBm, annonce %s : %s\n",
+                NimBLEDevice::getAddress().toString().c_str(), NimBLEDevice::getPower(), ok ? "demarree" : "EN ECHEC", s_name);
 }
 
 bool bleConnected() { return s_conn != BLE_HS_CONN_HANDLE_NONE; }

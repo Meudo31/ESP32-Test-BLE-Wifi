@@ -1,7 +1,7 @@
 // config.h — tous les réglages du firmware de test.
 #pragma once
 
-#define FW_VERSION "1.0.1"
+#define FW_VERSION "1.0.2"
 
 // ---------------------------------------------------------------- Bluetooth
 // Nom annoncé : BLE_NAME_PREFIX + 4 chiffres hexa de l'adresse (ex. « BancTest-1A2B »),
@@ -9,6 +9,9 @@
 #define BLE_NAME_PREFIX "BancTest-"
 // Intervalle d'annonce : plus long = moins de courant, découverte un peu plus lente.
 #define BLE_ADV_INTERVAL_MS 250
+// Puissance d'émission Bluetooth (dBm). Plus bas = moins de courant. Sur les ESP32-C3 Super Mini,
+// une puissance élevée empêche souvent la radio d'émettre (défaut connu de ces cartes).
+#define BLE_TX_POWER_DBM 3
 // Intervalle de connexion normal (unités de 1,25 ms) : 30-50 ms laisse du temps radio
 // aux autres appareils Bluetooth du téléphone.
 #define BLE_CONN_MIN 24
@@ -32,6 +35,8 @@
 
 // ---------------------------------------------------------------- Wi-Fi (point d'accès temporaire)
 #define WIFI_PORT 3333
+// Puissance Wi-Fi réduite : même défaut des C3 Super Mini (Wi-Fi muet à pleine puissance).
+#define WIFI_TX_POWER WIFI_POWER_8_5dBm
 #define WIFI_CHANNEL 6
 // Le point d'accès se ferme après ce délai sans activité.
 #define WIFI_IDLE_TIMEOUT_MS 120000

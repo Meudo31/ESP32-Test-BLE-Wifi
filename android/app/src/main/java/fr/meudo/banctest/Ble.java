@@ -13,7 +13,6 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
@@ -27,7 +26,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +75,8 @@ final class Ble {
 
     private volatile Link link;          // connexion en cours, null si aucune
     private volatile int mtu = 23;
+    /** Nombre total d'appareils Bluetooth vus lors de la dernière recherche (diagnostic). */
+    volatile int lastScanSeen;
 
     Ble(Context ctx, Listener listener) {
         this.ctx = ctx.getApplicationContext();
@@ -101,26 +101,41 @@ final class Ble {
         BluetoothLeScanner sc = ad.getBluetoothLeScanner();
         if (sc == null) throw new IOException("scanner Bluetooth indisponible");
         final Map<String, Found> found = new LinkedHashMap<>();
+        final java.util.Set<String> seen = new java.util.HashSet<>();
         final int[] failed = {0};
+        // Pas de filtre matériel : certains téléphones filtrent mal les UUID 128 bits.
+        // On trie nous-mêmes (UUID du service ou nom « BancTest-… ») et on compte tout ce qui est vu.
         ScanCallback cb = new ScanCallback() {
             @Override public void onScanResult(int type, ScanResult r) {
-                String name = r.getScanRecord() != null ? r.getScanRecord().getDeviceName() : null;
-                if (name == null) name = r.getDevice().getAddress();
-                synchronized (found) { found.put(r.getDevice().getAddress(), new Found(r.getDevice().getAddress(), name, r.getRssi())); }
+                String addr = r.getDevice().getAddress();
+                android.bluetooth.le.ScanRecord rec = r.getScanRecord();
+                String name = rec != null ? rec.getDeviceName() : null;
+                boolean ours = name != null && name.startsWith(Proto.NAME_PREFIX);
+                if (!ours && rec != null && rec.getServiceUuids() != null)
+                    ours = rec.getServiceUuids().contains(new ParcelUuid(Proto.SERVICE));
+                synchronized (found) {
+                    seen.add(addr);
+                    if (ours) {
+                        Found old = found.get(addr);
+                        if (name == null && old != null) name = old.name;
+                        found.put(addr, new Found(addr, name != null ? name : addr, r.getRssi()));
+                    }
+                }
             }
             @Override public void onScanFailed(int errorCode) { failed[0] = errorCode; }
         };
-        List<ScanFilter> filters = Collections.singletonList(
-                new ScanFilter.Builder().setServiceUuid(new ParcelUuid(Proto.SERVICE)).build());
         ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-        sc.startScan(filters, settings, cb);
+        sc.startScan(null, settings, cb);
         try {
             Thread.sleep(ms);
         } finally {
             try { sc.stopScan(cb); } catch (Exception ignored) { }   // Bluetooth coupé entre-temps
         }
         if (failed[0] != 0) throw new IOException("recherche refusée par Android (code " + failed[0] + ")");
-        synchronized (found) { return new ArrayList<>(found.values()); }
+        synchronized (found) {
+            lastScanSeen = seen.size();
+            return new ArrayList<>(found.values());
+        }
     }
 
     /** Android refuse plus de 5 scans en 30 s : on s'arrête à 4. */

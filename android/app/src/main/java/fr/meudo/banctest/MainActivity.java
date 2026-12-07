@@ -199,7 +199,12 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
                     found.clear();
                     found.addAll(list);
                     refreshDevices();
-                    status.setText(list.isEmpty() ? "Aucune carte trouvée. Est-elle alimentée ?" : list.size() + " carte(s) trouvée(s)");
+                    int seen = ble.lastScanSeen;
+                    String msg = !list.isEmpty() ? list.size() + " carte(s) trouvée(s) parmi " + seen + " appareils Bluetooth"
+                            : seen == 0 ? "Aucun appareil Bluetooth vu : vérifiez le Bluetooth et les autorisations du téléphone."
+                            : "Aucune carte parmi " + seen + " appareils Bluetooth : l'ESP32 n'annonce pas le banc de test (firmware ?).";
+                    status.setText(msg);
+                    log("Recherche : " + msg);
                 });
             } catch (Exception e) {
                 ui.post(() -> status.setText("Recherche : " + e.getMessage()));

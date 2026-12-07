@@ -14,3 +14,5 @@ bool bleNotifyData(const uint8_t *data, size_t len);
 // Intervalle de connexion court (mise à jour) ou normal.
 void bleFastConnection(bool fast);
 const char *bleName();
+// Affiche sur le port série le nom, l'adresse, la puissance et l'état (annonce / connecté).
+void blePrintStatus();

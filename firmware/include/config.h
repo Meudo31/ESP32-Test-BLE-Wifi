@@ -1,7 +1,7 @@
 // config.h — tous les réglages du firmware de test.
 #pragma once
 
-#define FW_VERSION "1.0.2"
+#define FW_VERSION "1.0.3"
 
 // ---------------------------------------------------------------- Bluetooth
 // Nom annoncé : BLE_NAME_PREFIX + 4 chiffres hexa de l'adresse (ex. « BancTest-1A2B »),
@@ -43,6 +43,8 @@
 
 // ---------------------------------------------------------------- système
 #define CPU_MHZ 160
+// Rappel périodique de l'état Bluetooth sur le port série (0 = jamais)
+#define STATUS_PRINT_MS 5000
 // Tâches : pile (octets), priorité
 #define APP_TASK_STACK 6144
 #define APP_TASK_PRIO 3

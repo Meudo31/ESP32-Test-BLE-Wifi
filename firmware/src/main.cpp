@@ -183,6 +183,11 @@ static void appTask(void *) {
       delay(100);
       ESP.restart();   // le chargeur de démarrage remet l'ancien firmware
     }
+    static uint32_t s_lastStatus = 0;
+    if (STATUS_PRINT_MS && now - s_lastStatus >= STATUS_PRINT_MS) {
+      s_lastStatus = now;
+      blePrintStatus();
+    }
     if (s_restart) {
       vTaskDelay(pdMS_TO_TICKS(800));   // laisse partir la dernière notification
       ESP.restart();

@@ -157,3 +157,10 @@ void bleFastConnection(bool fast) {
   if (fast) s_server->updateConnParams(c, BLE_CONN_FAST_MIN, BLE_CONN_FAST_MAX, 0, BLE_SUPERVISION_TIMEOUT);
   else s_server->updateConnParams(c, BLE_CONN_MIN, BLE_CONN_MAX, 0, BLE_SUPERVISION_TIMEOUT);
 }
+
+void blePrintStatus() {
+  Serial.printf("[BLE] %s  adresse %s  puissance %d dBm  %s\n", s_name, NimBLEDevice::getAddress().toString().c_str(),
+                NimBLEDevice::getPower(),
+                bleConnected() ? "connecte"
+                : NimBLEDevice::getAdvertising()->isAdvertising() ? "en annonce" : "ANNONCE ARRETEE");
+}

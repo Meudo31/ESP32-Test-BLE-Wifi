@@ -1,0 +1,97 @@
+name: Compilation
+
+on:
+  push:
+    branches-ignore: [export-binaires]
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        chip: [esp32, esp32c3, esp32s3, esp32c6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.chip }}-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      - name: Compiler (normal + piégé)
+        run: pio run -d firmware -e ${{ matrix.chip }} -e ${{ matrix.chip }}_piege
+      - name: Rassembler
+        run: |
+          mkdir -p out/ota out/complet
+          B=firmware/.pio/build
+          cp $B/${{ matrix.chip }}/firmware.bin            out/ota/${{ matrix.chip }}.bin
+          cp $B/${{ matrix.chip }}_piege/firmware.bin      out/ota/${{ matrix.chip }}-piege.bin
+          cp $B/${{ matrix.chip }}/firmware.factory.bin    out/complet/firmware-complet-${{ matrix.chip }}.bin
+          ls -la out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.chip }}
+          path: out
+
+  android:
+    needs: firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          path: fw
+          merge-multiple: true
+      - name: Embarquer les firmwares dans l'APK
+        run: |
+          mkdir -p android/app/src/main/assets/fw
+          cp fw/ota/*.bin android/app/src/main/assets/fw/
+          ls -la android/app/src/main/assets/fw
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compiler l'APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../BancTest.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: BancTest.apk
+
+  # Les binaires sont poussés sur la branche export-binaires (écrasée à chaque fois),
+  # d'où Claude les récupère pour les joindre dans le fil.
+  export:
+    needs: [firmware, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+          merge-multiple: true
+      - name: Pousser sur export-binaires
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p site/binaires/ota
+          cp art/BancTest.apk site/binaires/
+          cp art/complet/*.bin site/binaires/
+          cp art/ota/*.bin site/binaires/ota/
+          cd site
+          echo "Build ${GITHUB_RUN_NUMBER} - commit ${GITHUB_SHA}" > binaires/VERSION.txt
+          git init -q -b export-binaires
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A
+          git commit -q -m "Binaires du build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" export-binaires

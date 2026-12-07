@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'fr.meudo.banctest'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'fr.meudo.banctest'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Clé de signature fixe, enregistrée dans le dépôt : chaque nouvelle version
+    // s'installe par-dessus l'ancienne, sans devoir désinstaller.
+    signingConfigs {
+        banc {
+            storeFile file('banc-test.keystore')
+            storePassword 'android'
+            keyAlias 'banctest'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.banc }
+        release {
+            signingConfig signingConfigs.banc
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

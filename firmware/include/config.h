@@ -1,7 +1,7 @@
 // config.h — tous les réglages du firmware de test.
 #pragma once
 
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.0.1"
 
 // ---------------------------------------------------------------- Bluetooth
 // Nom annoncé : BLE_NAME_PREFIX + 4 chiffres hexa de l'adresse (ex. « BancTest-1A2B »),

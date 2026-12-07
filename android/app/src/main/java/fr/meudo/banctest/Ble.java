@@ -77,6 +77,8 @@ final class Ble {
     private volatile int mtu = 23;
     /** Nombre total d'appareils Bluetooth vus lors de la dernière recherche (diagnostic). */
     volatile int lastScanSeen;
+    /** Détail de chaque appareil vu lors de la dernière recherche (diagnostic). */
+    volatile List<String> lastScanDetails = new ArrayList<>();
 
     Ble(Context ctx, Listener listener) {
         this.ctx = ctx.getApplicationContext();
@@ -101,7 +103,7 @@ final class Ble {
         BluetoothLeScanner sc = ad.getBluetoothLeScanner();
         if (sc == null) throw new IOException("scanner Bluetooth indisponible");
         final Map<String, Found> found = new LinkedHashMap<>();
-        final java.util.Set<String> seen = new java.util.HashSet<>();
+        final Map<String, String> seen = new LinkedHashMap<>();
         final int[] failed = {0};
         // Pas de filtre matériel : certains téléphones filtrent mal les UUID 128 bits.
         // On trie nous-mêmes (UUID du service ou nom « BancTest-… ») et on compte tout ce qui est vu.
@@ -114,7 +116,10 @@ final class Ble {
                 if (!ours && rec != null && rec.getServiceUuids() != null)
                     ours = rec.getServiceUuids().contains(new ParcelUuid(Proto.SERVICE));
                 synchronized (found) {
-                    seen.add(addr);
+                    int nUuid = rec != null && rec.getServiceUuids() != null ? rec.getServiceUuids().size() : 0;
+                    seen.put(addr, addr + "  " + (name != null ? name : "(sans nom)") + "  " + r.getRssi() + " dBm"
+                            + (nUuid > 0 ? "  services " + rec.getServiceUuids() : "")
+                            + (r.isConnectable() ? "" : "  non connectable"));
                     if (ours) {
                         Found old = found.get(addr);
                         if (name == null && old != null) name = old.name;
@@ -134,6 +139,7 @@ final class Ble {
         if (failed[0] != 0) throw new IOException("recherche refusée par Android (code " + failed[0] + ")");
         synchronized (found) {
             lastScanSeen = seen.size();
+            lastScanDetails = new ArrayList<>(seen.values());
             return new ArrayList<>(found.values());
         }
     }

@@ -205,6 +205,7 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
                             : "Aucune carte parmi " + seen + " appareils Bluetooth : l'ESP32 n'annonce pas le banc de test (firmware ?).";
                     status.setText(msg);
                     log("Recherche : " + msg);
+                    for (String d : ble.lastScanDetails) log("  vu : " + d);
                 });
             } catch (Exception e) {
                 ui.post(() -> status.setText("Recherche : " + e.getMessage()));

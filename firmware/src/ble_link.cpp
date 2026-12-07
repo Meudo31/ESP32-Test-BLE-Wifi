@@ -126,8 +126,9 @@ void bleStart() {
   adv->setScanResponseData(sr);
   adv->setMinInterval(BLE_ADV_INTERVAL_MS * 1000 / 625);
   adv->setMaxInterval(BLE_ADV_INTERVAL_MS * 1000 / 625 + 16);
-  adv->start();
-  Serial.printf("[BLE] Visible sous le nom %s\n", s_name);
+  bool ok = adv->start();
+  Serial.printf("[BLE] Adresse %s, annonce %s : %s\n", NimBLEDevice::getAddress().toString().c_str(),
+                ok ? "demarree" : "EN ECHEC", s_name);
 }
 
 bool bleConnected() { return s_conn != BLE_HS_CONN_HANDLE_NONE; }

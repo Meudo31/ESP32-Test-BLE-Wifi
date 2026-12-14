@@ -62,6 +62,7 @@ final class Tests {
     final AtomicLong dataPackets = new AtomicLong();
     final AtomicLong dataLost = new AtomicLong();
     private volatile long lastSeq = -1;
+    private boolean streamOn;   // flux DATA demandé à l'ESP32 depuis la dernière connexion
 
     Tests(Context ctx, Ble ble, WifiLink wifi, Journal journal, Ui ui) {
         this.ctx = ctx;
@@ -89,6 +90,7 @@ final class Tests {
         address = addr;
         ok = 0;
         failed = 0;
+        streamOn = false;
         ui.log("=== " + kind.label + " ×" + count);
         try {
             ensureConnected();
@@ -177,9 +179,12 @@ final class Tests {
     /** Après un échec : se reconnecter pour continuer la série. */
     private boolean recover() throws InterruptedException {
         wifi.release();
+        streamOn = false;
         try {
             if (!ble.isConnected()) connectRetry(6, 2000);
-            info();
+            JSONObject j = info();
+            ui.log("  ESP32 : " + j.optInt("disc") + " coupures, raisons " + j.optJSONArray("why")
+                    + " (0x208 = délai de supervision dépassé, 0x213 = coupé par le téléphone, 0x23E = connexion ratée)");
             return true;
         } catch (IOException e) {
             return false;
@@ -218,16 +223,21 @@ final class Tests {
     // ---------------------------------------------------------------- E : flux
 
     private void flux(int minute) throws IOException, InterruptedException {
-        if (minute == 1 || !ble.isConnected()) {
+        if (minute == 1 || !streamOn || !ble.isConnected()) {
             ensureConnected();
             String r = ble.command("DATA 20 20", 3000);
             if (!r.startsWith("OK")) throw new IOException(r);
+            streamOn = true;
+            lastSeq = -1;   // l'ESP32 repart de 0
         }
         long p0 = dataPackets.get(), l0 = dataLost.get();
         long t0 = SystemClock.elapsedRealtime();
         for (int s = 0; s < 60 && !stop; s++) {
             Thread.sleep(1000);
-            if (!ble.isConnected()) throw new IOException("liaison perdue pendant le flux");
+            if (!ble.isConnected()) {
+                streamOn = false;
+                throw new IOException("liaison perdue pendant le flux (seconde " + (s + 1) + ")");
+            }
         }
         long ms = SystemClock.elapsedRealtime() - t0;
         long got = dataPackets.get() - p0, lost = dataLost.get() - l0;

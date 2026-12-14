@@ -83,7 +83,16 @@ final class WifiLink {
     Socket open(int port, int soTimeoutMs) throws IOException {
         Network n = network;
         if (n == null) throw new IOException("Wi-Fi de l'ESP32 non connecté");
-        Socket s = n.getSocketFactory().createSocket();
+        Socket s;
+        try {
+            s = n.getSocketFactory().createSocket();
+        } catch (IOException e) {
+            String m = String.valueOf(e.getMessage());
+            if (m.contains("EPERM"))
+                throw new IOException("Android interdit à l'app d'utiliser le Wi-Fi de l'ESP32 (EPERM) : VPN actif, "
+                        + "ou accès réseau de l'app bloqué dans les réglages");
+            throw e;
+        }
         try {
             s.connect(new InetSocketAddress(Proto.WIFI_HOST, port), 5000);
             s.setSoTimeout(soTimeoutMs);
@@ -91,6 +100,10 @@ final class WifiLink {
             return s;
         } catch (IOException e) {
             try { s.close(); } catch (IOException ignored) { }
+            String m = String.valueOf(e.getMessage());
+            if (m.contains("EPERM"))
+                throw new IOException("Android interdit à l'app d'utiliser le Wi-Fi de l'ESP32 (EPERM) : VPN actif, "
+                        + "ou accès réseau de l'app bloqué dans les réglages");
             throw e;
         }
     }

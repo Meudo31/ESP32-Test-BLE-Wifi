@@ -10,6 +10,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <errno.h>
+#include <lwip/sockets.h>
 #include <esp_mac.h>
 #include <esp_random.h>
 #include <freertos/task.h>
@@ -126,27 +128,45 @@ static void handleOta(WiFiClient &c, unsigned long size, const char *md5, const 
   s_restart = true;
 }
 
+// Envoie len octets ; false si erreur réelle ou 10 s sans progrès (journal série avec errno).
+static bool sendAll(WiFiClient &c, const uint8_t *buf, size_t len) {
+  int fd = c.fd();
+  if (fd < 0) return false;
+  size_t done = 0;
+  uint32_t t0 = millis();
+  while (done < len && !s_closeRequest) {
+    size_t part = min(len - done, (size_t)1460);   // un segment TCP : ménage la RAM de lwIP
+    int r = send(fd, buf + done, part, MSG_DONTWAIT);
+    if (r > 0) {
+      done += r;
+      t0 = millis();
+      continue;
+    }
+    int e = errno;
+    if (r < 0 && e != EAGAIN && e != EWOULDBLOCK && e != ENOMEM) {
+      Serial.printf("[WIFI] Envoi impossible : errno %d (%s)\n", e, strerror(e));
+      return false;
+    }
+    if (millis() - t0 > 10000) {
+      Serial.printf("[WIFI] Envoi bloque 10 s (errno %d), RAM libre %u\n", e, (unsigned)ESP.getFreeHeap());
+      return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  return done == len;
+}
+
 static void handleDown(WiFiClient &c, unsigned long bytes, uint8_t *buf) {
   c.print("OK\n");
   uint32_t seed = 0x2545F491;
   while (bytes > 0 && c.connected()) {
     size_t n = min((size_t)bytes, BUF_SIZE);
     fill(buf, n, seed);
-    // write() peut n'envoyer qu'une partie si le téléphone lit lentement : on continue
-    // tant que ça avance, et on abandonne après 10 s sans progrès.
-    size_t done = 0;
-    uint32_t t0 = millis();
-    while (done < n && c.connected() && !s_closeRequest && millis() - t0 < 10000) {
-      size_t w = c.write(buf + done, n - done);
-      if (w > 0) {
-        done += w;
-        t0 = millis();
-      } else {
-        vTaskDelay(pdMS_TO_TICKS(10));
-      }
-    }
-    if (done != n) {
-      Serial.printf("[WIFI] DOWN bloque : le telephone ne lit plus (%lu octets restants)\n", bytes);
+    // Envoi direct sur le socket : WiFiClient::write() ferme la connexion à la moindre erreur,
+    // or lwIP répond souvent ENOMEM (tampons pleins) quand le téléphone lit moins vite.
+    // On réessaie alors, et on n'abandonne qu'après 10 s sans aucun progrès.
+    if (!sendAll(c, buf, n)) {
+      Serial.printf("[WIFI] DOWN abandonne (%lu octets restants)\n", bytes);
       return;
     }
     bytes -= n;

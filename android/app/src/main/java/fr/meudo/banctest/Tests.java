@@ -457,8 +457,13 @@ final class Tests {
             int left = size;
             boolean same = true;
             while (left > 0) {
-                int k = in.read(buf, 0, Math.min(buf.length, left));
-                if (k < 0) throw new IOException("Wi-Fi coupé pendant la réception");
+                int k;
+                try {
+                    k = in.read(buf, 0, Math.min(buf.length, left));
+                } catch (java.net.SocketTimeoutException e) {
+                    throw new IOException("réception bloquée après " + (size - left) / 1024 + " Ko");
+                }
+                if (k < 0) throw new IOException("l'ESP32 a coupé la réception après " + (size - left) / 1024 + " Ko");
                 gen.fill(ref, k);
                 for (int i = 0; i < k; i++) if (buf[i] != ref[i]) { same = false; break; }
                 left -= k;

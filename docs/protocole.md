@@ -25,7 +25,7 @@ complète : c'est ce qui valide un firmware fraîchement installé.
 | `OTA_ABORT` | `OK` |
 | `DATA <hz> <taille>` | `OK DATA …` (0 = arrêt, 100 Hz max) |
 | `PING <n>` | `PONG <n>` |
-| `WIFI_ON` | `WIFI <ssid> <mot de passe> <port>` |
+| `WIFI_ON` | `WIFI <ssid> <mot de passe> <port>` (envoyé par la tâche wifi une fois le point d'accès ouvert) ou `ERR …` |
 | `WIFI_OFF` | `OK` ; plus tard l'événement `WIFI_CLOSED` |
 | `REBOOT` | `OK` |
 
@@ -34,13 +34,12 @@ puis attend l'`ACK`. La fenêtre tient dans la file de l'ESP32 : rien ne peut d�
 
 ### INFO (JSON)
 
-`n` nom, `fw` version, `b` date de compilation, `chip`, `mhz`, `part` partition en cours, `val` 1 si
-le firmware attend sa validation, `rb` 1 si le retour arrière est possible, `rbp` partition rejetée,
-`boots` démarrages, `rst` cause du dernier démarrage, `up` secondes, `heap`/`hmin`/`hblk` RAM libre /
-minimum / plus grand bloc, `st_app`/`st_wifi`/`st_ble` pile restante des tâches (octets), `conn`/`disc`
-connexions / coupures, `why` 4 dernières raisons de coupure, `nf` notifications refusées, `ds` paquets
-DATA envoyés, `mtu`, `itv` intervalle ms, `rssi`, `wifi`, `size`/`slot` taille du firmware / place
-pour une mise à jour, `ota` dernier résultat de mise à jour.
+`n` nom, `fw` version, `chip` puce, `part` partition en cours, `val` 1 si le firmware attend sa
+validation, `rbp` partition rejetée par un retour arrière, `boots` démarrages, `rst` cause du dernier
+démarrage, `up` secondes depuis le démarrage, `heap`/`hmin` RAM libre / minimum atteint,
+`st_app`/`st_wifi`/`st_ble` pile restante des tâches (octets), `conn`/`disc` connexions / coupures,
+`why` 4 dernières raisons de coupure, `mtu`, `itv` intervalle de connexion (ms), `rssi`, `wifi` 1 si
+le point d'accès est ouvert, `ota` résultat de la dernière mise à jour.
 
 ## Wi-Fi
 

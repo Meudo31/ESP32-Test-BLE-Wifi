@@ -1,194 +1,150 @@
-// main.cpp — banc de test ESP32 : FOTA BLE et Wi-Fi, connexion BLE, transfert Wi-Fi.
+// main.cpp — banc de test ESP32 : mise à jour par Bluetooth et Wi-Fi, liaison Bluetooth, transfert Wi-Fi.
 //
-// Tâches :
-//   nimble_host (pile Bluetooth)  -> copie commandes et morceaux de firmware dans g_appQueue
-//   app (prio APP_TASK_PRIO)      -> traite la file : commandes, écriture flash, flux DATA
-//   wifi (prio WIFI_TASK_PRIO)    -> point d'accès temporaire et serveur TCP, à la demande
+// Tâches FreeRTOS :
+//   nimble_host  pile Bluetooth : ses callbacks copient commandes et morceaux de firmware dans g_appQueue
+//   app          traite g_appQueue : commandes, écriture du firmware reçu par Bluetooth, flux DATA
+//   wifi         point d'accès et serveur TCP, réveillée par notification quand l'app demande le Wi-Fi
 //
-// Sécurité de mise à jour : un nouveau firmware n'est validé que lorsque l'app s'y connecte.
-// Sinon, au bout de OTA_VALIDATE_TIMEOUT_MS, l'ESP32 redémarre et revient à l'ancien.
+// Sécurité de mise à jour : un nouveau firmware n'est validé que lorsque l'app s'y reconnecte.
+// Sinon, au bout de OTA_VALIDATE_MS, l'ESP32 redémarre et le chargeur remet l'ancien.
 #include <Arduino.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
-#include <freertos/task.h>
+#include <Preferences.h>
+#include <esp_ota_ops.h>
 
-#include "ble_link.h"
-#include "config.h"
-#include "messages.h"
+#include "app.h"
+#include "ble.h"
 #include "ota.h"
-#include "protocol.h"
-#include "stats.h"
-#include "wifi_link.h"
+#include "wifi.h"
 
-QueueHandle_t g_appQueue = nullptr;
+QueueHandle_t g_appQueue;
+uint32_t g_boots;
 
-// Arduino : ne pas valider automatiquement un nouveau firmware au démarrage.
+// Arduino : ne pas valider tout seul un firmware fraîchement installé (c'est l'app qui le fait).
 extern "C" bool verifyRollbackLater() { return true; }
 
 #ifndef FIRMWARE_PIEGE
 
-static uint32_t s_dataPeriodMs = 0;   // 0 = flux DATA arrêté (par défaut : rien ne tourne)
-static uint16_t s_dataSize = DATA_HEADER_SIZE;
-static uint32_t s_dataSeq = 0, s_nextData = 0;
-static size_t s_otaWindow = 0, s_otaLastAck = 0;
-static uint32_t s_otaStart = 0;
-static bool s_restart = false;
-
+// Réponse texte sur CTRL.
 static void reply(const char *fmt, ...) {
-  char buf[160];
+  char buf[96];
   va_list ap;
   va_start(ap, fmt);
-  vsnprintf(buf, sizeof buf, fmt, ap);
+  int n = vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
-  bleNotifyCtrl(buf);
+  bleNotify(BLE_CTRL, buf, n);
 }
 
-static void otaFailed(const char *err) {
-  statsOtaResult("ble", false, millis() - s_otaStart, err);
-  bleFastConnection(false);
-  reply("ERR %s", err);
-}
-
-static void handleCommand(char *cmd) {
-  unsigned long a = 0, b = 0;
-  char md5[40] = "", key[40] = "";
-
-  if (sscanf(cmd, "OTA %lu %39s %39s", &a, md5, key) == 3) {
-    const char *err = otaBegin(OTA_BLE, a, md5, key);
-    if (err) return reply("ERR %s", err);
-    // fenêtre = octets envoyés par l'app avant d'attendre un accusé ; doit tenir dans la file
-    size_t chunk = min((size_t)(bleMtu() - 3), (size_t)BLE_MAX_VALUE);
-    s_otaWindow = min((size_t)OTA_WINDOW_MAX, (size_t)(APP_QUEUE_LEN - 4) * chunk);
-    s_otaLastAck = 0;
-    s_otaStart = millis();
-    s_dataPeriodMs = 0;   // pas de flux pendant la mise à jour
-    bleFastConnection(true);
-    return reply("OTA_OK %u", (unsigned)s_otaWindow);
-  }
-  if (strcmp(cmd, "OTA_END") == 0) {
-    const char *err = otaEnd(OTA_BLE);
-    if (err) return otaFailed(err);
-    statsOtaResult("ble", true, millis() - s_otaStart, nullptr);
-    reply("OTA_DONE");
-    s_restart = true;
-    return;
-  }
-  if (strcmp(cmd, "OTA_ABORT") == 0) {
-    otaAbort(OTA_BLE, "annulee par l'app");
-    bleFastConnection(false);
-    return reply("OK");
-  }
-  if (strcmp(cmd, "OTA_OVERFLOW") == 0) {   // interne : la file a débordé
-    otaAbort(OTA_BLE, "file pleine");
-    return otaFailed("file pleine (fenetre non respectee)");
-  }
-  if (sscanf(cmd, "DATA %lu %lu", &a, &b) == 2) {
-    if (a > 100) a = 100;
-    s_dataPeriodMs = a ? 1000 / a : 0;
-    size_t maxSize = min((size_t)(bleMtu() - 3), (size_t)BLE_MAX_VALUE);
-    s_dataSize = (uint16_t)constrain(b, (unsigned long)DATA_HEADER_SIZE, (unsigned long)maxSize);
-    s_dataSeq = 0;
-    s_nextData = millis();
-    return reply("OK DATA %lu %u", a, s_dataSize);
-  }
-  if (sscanf(cmd, "PING %lu", &a) == 1) return reply("PONG %lu", a);
-  if (strcmp(cmd, "WIFI_ON") == 0) {
-    char ssid[33], pass[17];
-    const char *err = wifiOpen(ssid, sizeof ssid, pass, sizeof pass);
-    if (err) return reply("ERR %s", err);
-    return reply("WIFI %s %s %u", ssid, pass, (unsigned)WIFI_PORT);
-  }
-  if (strcmp(cmd, "WIFI_OFF") == 0) {
-    wifiClose();
-    return reply("OK");
-  }
-  if (strcmp(cmd, "REBOOT") == 0) {
-    reply("OK");
-    s_restart = true;
-    return;
-  }
-  reply("ERR commande inconnue");
-}
-
-static void handleOtaData(const uint8_t *data, size_t len) {
-  if (otaActive() != OTA_BLE) return;   // déjà en échec : on ignore la suite
-  const char *err = otaWrite(OTA_BLE, data, len);
-  if (err) return otaFailed(err);
-  size_t got = otaReceived();
-  if (got - s_otaLastAck >= s_otaWindow || got == otaExpected()) {
-    s_otaLastAck = got;
-    reply("ACK %u", (unsigned)got);
-  }
-}
-
-static void sendData() {
-  uint8_t pkt[BLE_MAX_VALUE];
-  uint32_t now = millis(), heap = ESP.getFreeHeap();
-  memcpy(pkt, &s_dataSeq, 4);
-  memcpy(pkt + 4, &now, 4);
-  memcpy(pkt + 8, &heap, 4);
-  memset(pkt + DATA_HEADER_SIZE, 0x55, s_dataSize - DATA_HEADER_SIZE);
-  if (bleNotifyData(pkt, s_dataSize)) {
-    s_dataSeq++;
-    statsDataSent();
-  }
+// Mise à jour Bluetooth en échec : on revient à l'intervalle normal et on prévient l'app.
+static void otaFailed(const char *why) {
+  otaAbort(OTA_BLE, why);
+  bleFast(false);
+  reply("ERR %s", why);
 }
 
 static void appTask(void *) {
-  static Msg m;
+  static Msg m;                    // static : 520 octets hors de la pile
+  uint32_t dataPeriod = 0;         // flux DATA : 0 = arrêté
+  uint32_t dataNext = 0, dataSeq = 0;
+  uint16_t dataSize = 12;
+  size_t otaWindow = 0, otaAcked = 0;
+  bool restart = false;
+
   for (;;) {
+    // Attente du prochain message, ou du prochain paquet DATA s'il y a un flux.
     TickType_t wait = pdMS_TO_TICKS(500);
-    if (s_dataPeriodMs) {
-      int32_t d = (int32_t)(s_nextData - millis());
-      wait = d > 0 ? pdMS_TO_TICKS(d) : 0;
-    }
+    if (dataPeriod) wait = (int32_t)(dataNext - millis()) > 0 ? pdMS_TO_TICKS(dataNext - millis()) : 0;
+
     if (xQueueReceive(g_appQueue, &m, wait) == pdTRUE) {
-      switch (m.type) {
-        case MSG_CTRL: {
-          char cmd[BLE_MAX_VALUE + 1];
-          memcpy(cmd, m.data, m.len);
-          cmd[m.len] = 0;
-          handleCommand(cmd);
-          break;
-        }
-        case MSG_OTA_DATA: handleOtaData(m.data, m.len); break;
-        case MSG_CONNECTED: statsConnected(); break;
-        case MSG_READY: otaMarkValid(); break;   // l'app a pu se reconnecter : firmware bon
-        case MSG_DISCONNECTED: {
-          int reason;
-          memcpy(&reason, m.data, 4);
-          statsDisconnected(reason);
-          s_dataPeriodMs = 0;
-          if (otaActive() == OTA_BLE) {
-            otaAbort(OTA_BLE, "liaison perdue");
-            statsOtaResult("ble", false, millis() - s_otaStart, "liaison perdue");
+      if (m.type == MSG_CTRL) {
+        char cmd[BLE_MAX_VALUE + 1], md5[40] = "", key[40] = "";
+        unsigned long a = 0, b = 0;
+        memcpy(cmd, m.data, m.len);
+        cmd[m.len] = 0;
+
+        if (sscanf(cmd, "OTA %lu %39s %39s", &a, md5, key) == 3) {
+          const char *err = otaBegin(OTA_BLE, a, md5, key);
+          if (err) {
+            reply("ERR %s", err);
+          } else {
+            // fenêtre = octets que l'app envoie avant d'attendre un ACK ; elle tient dans la file
+            size_t chunk = min(bleMtu() - 3, BLE_MAX_VALUE);
+            otaWindow = min((size_t)OTA_WINDOW_MAX, (APP_QUEUE_LEN - 4) * chunk);
+            otaAcked = 0;
+            dataPeriod = 0;
+            bleFast(true);
+            reply("OTA_OK %u", (unsigned)otaWindow);
           }
-          break;
+        } else if (strcmp(cmd, "OTA_END") == 0) {
+          const char *err = otaEnd(OTA_BLE);
+          if (err) {
+            otaFailed(err);
+          } else {
+            reply("OTA_DONE");
+            restart = true;
+          }
+        } else if (strcmp(cmd, "OTA_ABORT") == 0) {
+          otaAbort(OTA_BLE, "annulee par l'app");
+          bleFast(false);
+          reply("OK");
+        } else if (sscanf(cmd, "DATA %lu %lu", &a, &b) == 2) {
+          dataPeriod = a ? 1000 / min(a, 100UL) : 0;
+          dataSize = constrain(b, 12UL, (unsigned long)min(bleMtu() - 3, BLE_MAX_VALUE));
+          dataSeq = 0;
+          dataNext = millis();
+          reply("OK DATA %lu %u", a, dataSize);
+        } else if (sscanf(cmd, "PING %lu", &a) == 1) {
+          reply("PONG %lu", a);
+        } else if (strcmp(cmd, "WIFI_ON") == 0) {
+          xTaskNotify(g_wifiTask, WIFI_CMD_OPEN, eSetValueWithOverwrite);   // la tâche wifi répond
+        } else if (strcmp(cmd, "WIFI_OFF") == 0) {
+          xTaskNotify(g_wifiTask, WIFI_CMD_CLOSE, eSetValueWithOverwrite);
+          reply("OK");
+        } else if (strcmp(cmd, "REBOOT") == 0) {
+          reply("OK");
+          restart = true;
+        } else {
+          reply("ERR commande inconnue");
         }
+      } else if (m.type == MSG_OTA_DATA && g_ota.source == OTA_BLE) {   // après un échec : la suite est ignorée
+        const char *err = otaWrite(OTA_BLE, m.data, m.len);
+        if (err) {
+          otaFailed(err);
+        } else if (g_ota.received - otaAcked >= otaWindow || g_ota.received == g_ota.size) {
+          otaAcked = g_ota.received;
+          reply("ACK %u", (unsigned)otaAcked);
+        }
+      } else if (m.type == MSG_OVERFLOW && g_ota.source == OTA_BLE) {
+        otaFailed("file pleine (fenetre non respectee)");
+      } else if (m.type == MSG_READY && g_otaPending) {
+        // l'app a pu se reconnecter au nouveau firmware : il est bon
+        esp_ota_mark_app_valid_cancel_rollback();
+        g_otaPending = false;
+        Serial.println("[OTA] Nouveau firmware valide definitivement");
+      } else if (m.type == MSG_DISCONNECTED) {
+        dataPeriod = 0;
+        otaAbort(OTA_BLE, "liaison Bluetooth perdue");
       }
     }
 
     uint32_t now = millis();
-    if (s_dataPeriodMs && bleConnected() && (int32_t)(now - s_nextData) >= 0) {
-      sendData();
-      s_nextData += s_dataPeriodMs;
-      if ((int32_t)(now - s_nextData) > (int32_t)(10 * s_dataPeriodMs)) s_nextData = now;   // retard : on recale
+    if (dataPeriod && (int32_t)(now - dataNext) >= 0) {
+      // paquet DATA : u32 numéro, u32 temps ms, u32 RAM libre, puis bourrage
+      uint8_t pkt[BLE_MAX_VALUE];
+      uint32_t heap = ESP.getFreeHeap();
+      memcpy(pkt, &dataSeq, 4);
+      memcpy(pkt + 4, &now, 4);
+      memcpy(pkt + 8, &heap, 4);
+      memset(pkt + 12, 0x55, dataSize - 12);
+      if (bleNotify(BLE_DATA, pkt, dataSize)) dataSeq++;
+      dataNext += dataPeriod;
+      if ((int32_t)(now - dataNext) > (int32_t)(10 * dataPeriod)) dataNext = now;   // trop en retard : on recale
     }
-    if (otaActive() == OTA_BLE && otaIdleMs() > OTA_IDLE_TIMEOUT_MS) {
-      otaAbort(OTA_BLE, "plus de donnees");
-      otaFailed("plus de donnees recues");
+    if (g_ota.source == OTA_BLE && now - g_ota.lastData > OTA_IDLE_MS) otaFailed("plus de donnees recues");
+    if (g_otaPending && now > OTA_VALIDATE_MS) {
+      Serial.println("[OTA] L'app ne s'est pas reconnectee : retour a l'ancien firmware");
+      restart = true;
     }
-    if (otaPendingValidation() && now > OTA_VALIDATE_TIMEOUT_MS) {
-      Serial.println("[OTA] Aucune connexion de l'app : retour a l'ancien firmware");
-      delay(100);
-      ESP.restart();   // le chargeur de démarrage remet l'ancien firmware
-    }
-    static uint32_t s_lastStatus = 0;
-    if (STATUS_PRINT_MS && now - s_lastStatus >= STATUS_PRINT_MS) {
-      s_lastStatus = now;
-      blePrintStatus();
-    }
-    if (s_restart) {
+    if (restart) {
       vTaskDelay(pdMS_TO_TICKS(800));   // laisse partir la dernière notification
       ESP.restart();
     }
@@ -198,36 +154,48 @@ static void appTask(void *) {
 void setup() {
   setCpuFrequencyMhz(CPU_MHZ);
   Serial.begin(115200);
-  Serial.printf("\n[BANC] Firmware %s sur %s\n", FW_VERSION, CONFIG_IDF_TARGET);
+
+  // État de démarrage : compteur, dernier résultat de mise à jour, firmware à valider ?
+  Preferences p;
+  p.begin("banc", false);
+  g_boots = p.getUInt("boots", 0) + 1;
+  p.putUInt("boots", g_boots);
+  p.getString("ota", g_otaLast, sizeof g_otaLast);
+  p.end();
+  esp_ota_img_states_t st;
+  g_otaPending = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+                 st == ESP_OTA_IMG_PENDING_VERIFY;
+  Serial.printf("\n[BANC] Firmware %s sur %s, demarrage %lu%s\n", FW_VERSION, CONFIG_IDF_TARGET,
+                (unsigned long)g_boots, g_otaPending ? ", a valider par l'app" : "");
+
   g_appQueue = xQueueCreate(APP_QUEUE_LEN, sizeof(Msg));
-  otaInit();
-  statsInit();
-  wifiInit();
+  xTaskCreate(wifiTask, "wifi", WIFI_TASK_STACK, nullptr, WIFI_TASK_PRIO, &g_wifiTask);
   bleStart();
   xTaskCreate(appTask, "app", APP_TASK_STACK, nullptr, APP_TASK_PRIO, nullptr);
 }
 
-#else   // ---------------------------------------------------------------- FIRMWARE_PIEGE
-
-// Firmware volontairement cassé : démarre mais n'ouvre pas le Bluetooth.
-// Il ne peut donc jamais être validé : au bout du délai, l'ESP32 doit revenir à l'ancien.
-void setup() {
-  Serial.begin(115200);
-  otaInit();
-  Serial.println("\n[PIEGE] Firmware piege : pas de Bluetooth, retour arriere attendu");
+void loop() {
+  vTaskDelete(nullptr);   // tout tourne dans les tâches
 }
 
-#endif
+#else   // ---------------------------------------------------------------- FIRMWARE_PIEGE
+
+// Firmware volontairement cassé : il démarre mais n'ouvre pas le Bluetooth, l'app ne peut donc
+// jamais le valider. Il redémarre au bout de 30 s et le chargeur doit remettre l'ancien firmware.
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\n[PIEGE] Firmware piege : pas de Bluetooth, retour a l'ancien firmware dans 30 s");
+}
 
 void loop() {
-#ifdef FIRMWARE_PIEGE
-  if (otaPendingValidation() && millis() > 30000) {
-    Serial.println("[PIEGE] Redemarrage : le chargeur doit remettre l'ancien firmware");
+  delay(30000);
+  esp_ota_img_states_t st;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+    Serial.println("[PIEGE] Redemarrage");
     delay(100);
     ESP.restart();
   }
-  delay(1000);
-#else
-  vTaskDelete(nullptr);   // tout tourne dans les tâches
-#endif
+  Serial.println("[PIEGE] Ce firmware piege n'est pas en attente de validation : rien a faire");
 }
+
+#endif

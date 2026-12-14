@@ -23,6 +23,9 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -32,21 +35,23 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Écran unique du banc de test.
- * Cycle de vie : rien ne tourne quand l'app n'est pas au premier plan (onStop = tout est coupé).
+ * Écran unique du banc de test. Tout le travail Bluetooth et Wi-Fi se fait sur UN thread de travail.
+ * Rien ne tourne quand l'app n'est pas à l'écran : onStop coupe le test, le Bluetooth et le Wi-Fi.
  */
-public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
+public class MainActivity extends Activity implements View.OnClickListener, Ble.Listener, Tests.Ui {
 
     private static final int REQ_PERMS = 1, REQ_EXPORT = 2, REQ_BT_ON = 3;
-    private static final int MAX_LOG_LINES = 300;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.FRANCE);
+    private final List<Ble.Found> found = new ArrayList<>();
+    private final List<String> logLines = new ArrayList<>();
     private ExecutorService worker;
     private Ble ble;
     private WifiLink wifi;
-    private Journal journal;
     private Tests tests;
     private SharedPreferences prefs;
+    private volatile boolean running, connected;
 
     private TextView status, info, testHelp, summary, log;
     private Spinner devices, testList;
@@ -55,11 +60,6 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
     private ProgressBar progress;
     private ScrollView logScroll;
 
-    private final List<Ble.Found> found = new ArrayList<>();
-    private final ArrayList<String> logLines = new ArrayList<>();
-    private volatile boolean running, connected;
-    private final SimpleDateFormat time = new SimpleDateFormat("HH:mm:ss", Locale.FRANCE);
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -67,8 +67,7 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
         prefs = getSharedPreferences("banc", MODE_PRIVATE);
         ble = new Ble(this, this);
         wifi = new WifiLink(this);
-        journal = new Journal(this);
-        tests = new Tests(this, ble, wifi, journal, this);
+        tests = new Tests(this, ble, wifi, this);
 
         status = findViewById(R.id.status);
         info = findViewById(R.id.info);
@@ -83,34 +82,22 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
         btnRun = findViewById(R.id.btnRun);
         progress = findViewById(R.id.progress);
         logScroll = findViewById(R.id.logScroll);
+        for (int id : new int[]{R.id.btnScan, R.id.btnConnect, R.id.btnRun, R.id.btnInfo, R.id.btnExport, R.id.btnClear})
+            findViewById(id).setOnClickListener(this);
 
         testList.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, Tests.Kind.values()));
         testList.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+            @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
                 Tests.Kind k = Tests.Kind.values()[pos];
                 testHelp.setText(k.help);
                 count.setText(String.valueOf(k.defaultCount));
             }
-            @Override public void onNothingSelected(AdapterView<?> p) { }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
 
-        btnScan.setOnClickListener(v -> scan());
-        btnConnect.setOnClickListener(v -> toggleConnection());
-        btnRun.setOnClickListener(v -> toggleRun());
-        findViewById(R.id.btnInfo).setOnClickListener(v -> readInfo());
-        findViewById(R.id.btnExport).setOnClickListener(v -> export());
-        findViewById(R.id.btnClear).setOnClickListener(v -> {
-            journal.clear();
-            logLines.clear();
-            log.setText("");
-            summary.setText("");
-        });
-
-        String last = prefs.getString("address", null);
-        if (last != null) {
-            found.add(new Ble.Found(last, prefs.getString("name", last), 0));
-            refreshDevices();
-        }
+        String last = prefs.getString("address", null);   // dernière carte utilisée
+        if (last != null) found.add(new Ble.Found(last, prefs.getString("name", last), 0));
+        showDevices();
         log("Téléphone : " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE);
     }
 
@@ -118,45 +105,172 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
     protected void onStart() {
         super.onStart();
         worker = Executors.newSingleThreadExecutor();
-        checkPermissions();
-        refreshButtons();
+        ready();
     }
 
-    /** L'app passe en arrière-plan : on arrête tout (test, Bluetooth, Wi-Fi). */
     @Override
     protected void onStop() {
         super.onStop();
         if (running) log("App en arrière-plan : test arrêté.");
         tests.requestStop();
+        worker.shutdownNow();
         ble.disconnect();
         wifi.release();
-        worker.shutdownNow();
         running = false;
         connected = false;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         status.setText("Non connecté");
+        showDevices();
     }
 
-    // ---------------------------------------------------------------- permissions
+    // ---------------------------------------------------------------- boutons
 
-    private String[] neededPermissions() {
-        List<String> p = new ArrayList<>();
-        if (Build.VERSION.SDK_INT >= 31) {
-            p.add(Manifest.permission.BLUETOOTH_SCAN);
-            p.add(Manifest.permission.BLUETOOTH_CONNECT);
-        } else {
-            p.add(Manifest.permission.ACCESS_FINE_LOCATION);
+    @Override
+    public void onClick(View v) {
+        int id = v.getId();
+        int pos = devices.getSelectedItemPosition();
+        Ble.Found dev = pos >= 0 && pos < found.size() ? found.get(pos) : null;
+
+        if (id == R.id.btnScan && ready() && !running) {
+            btnScan.setEnabled(false);
+            status.setText("Recherche des cartes…");
+            worker.execute(() -> {
+                String msg;
+                List<Ble.Found> list = new ArrayList<>();
+                try {
+                    list = ble.scan(4000);
+                    int seen = ble.lastScanSeen.size();
+                    msg = !list.isEmpty() ? list.size() + " carte(s) parmi " + seen + " appareils Bluetooth"
+                            : seen == 0 ? "Aucun appareil Bluetooth vu : vérifiez le Bluetooth et les autorisations."
+                            : "Aucune carte parmi " + seen + " appareils Bluetooth : l'ESP32 n'annonce pas le banc de test.";
+                } catch (Exception e) {
+                    msg = "Recherche : " + e.getMessage();
+                }
+                List<Ble.Found> result = list;
+                String text = msg;
+                log(text);
+                for (String d : ble.lastScanSeen) log("  vu : " + d);
+                ui.post(() -> {
+                    if (!result.isEmpty()) {
+                        found.clear();
+                        found.addAll(result);
+                    }
+                    status.setText(text);
+                    showDevices();
+                });
+            });
+
+        } else if (id == R.id.btnConnect && ready() && !running) {
+            if (connected) {
+                worker.execute(() -> {
+                    ble.disconnect();
+                    setConnected(false, "Déconnecté");
+                });
+            } else if (dev == null) {
+                status.setText("Cherchez d'abord une carte.");
+            } else {
+                prefs.edit().putString("address", dev.address).putString("name", dev.name).apply();
+                status.setText("Connexion à " + dev.name + "…");
+                btnConnect.setEnabled(false);
+                worker.execute(() -> {
+                    try {
+                        ble.connect(dev.address, 10000);
+                        info(ble.readInfo());
+                        setConnected(true, "Connecté à " + dev.name + " (MTU " + ble.mtu + ")");
+                    } catch (Exception e) {
+                        setConnected(false, "Connexion impossible : " + e.getMessage());
+                    }
+                });
+            }
+
+        } else if (id == R.id.btnRun && running) {
+            tests.requestStop();
+            log("Arrêt demandé (fin de l'étape en cours)…");
+
+        } else if (id == R.id.btnRun && dev != null && ready()) {
+            Tests.Kind k = Tests.Kind.values()[testList.getSelectedItemPosition()];
+            if ((k == Tests.Kind.OTA_WIFI || k == Tests.Kind.TRANSFERT || k == Tests.Kind.OTA_COUPEE) && !WifiLink.supported()) {
+                status.setText("Tests Wi-Fi : Android 10 minimum.");
+                return;
+            }
+            int n;
+            try {
+                n = Math.max(1, Integer.parseInt(count.getText().toString()));
+            } catch (NumberFormatException e) {
+                n = k.defaultCount;
+            }
+            int total = n;
+            running = true;
+            showDevices();
+            progress.setProgress(0);
+            summary.setText("");
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // l'écran reste allumé
+            worker.execute(() -> {
+                tests.run(k, total, dev.address);
+                running = false;
+                ui.post(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+                setConnected(ble.isConnected(), ble.isConnected() ? "Connecté" : "Non connecté");
+            });
+
+        } else if (id == R.id.btnRun) {
+            status.setText("Cherchez d'abord une carte.");
+
+        } else if (id == R.id.btnInfo && connected && !running) {
+            worker.execute(() -> {
+                try {
+                    info(ble.readInfo());
+                } catch (Exception e) {
+                    log("État : " + e.getMessage());
+                }
+            });
+
+        } else if (id == R.id.btnExport) {
+            // l'utilisateur choisit où enregistrer : aucune autorisation de stockage nécessaire
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv")
+                    .putExtra(Intent.EXTRA_TITLE, "banc-test-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(new Date()) + ".csv");
+            startActivityForResult(i, REQ_EXPORT);
+
+        } else if (id == R.id.btnClear) {
+            //noinspection ResultOfMethodCallIgnored
+            Tests.journal(this).delete();
+            logLines.clear();
+            log.setText("");
+            summary.setText("");
         }
-        if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.NEARBY_WIFI_DEVICES);
-        List<String> missing = new ArrayList<>();
-        for (String s : p) if (checkSelfPermission(s) != PackageManager.PERMISSION_GRANTED) missing.add(s);
-        return missing.toArray(new String[0]);
     }
 
-    private boolean checkPermissions() {
-        String[] missing = neededPermissions();
-        if (missing.length > 0) {
-            requestPermissions(missing, REQ_PERMS);
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req == REQ_EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
+            File f = Tests.journal(this);
+            try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                if (!f.exists() || out == null) throw new java.io.IOException("journal vide");
+                Files.copy(f.toPath(), out);
+                log("Journal exporté.");
+            } catch (Exception e) {
+                log("Export : " + e.getMessage());
+            }
+        }
+        if (req == REQ_BT_ON) ready();
+    }
+
+    // ---------------------------------------------------------------- autorisations
+
+    /** true si tout est prêt (autorisations, Bluetooth allumé), sinon le demande et renvoie false. */
+    private boolean ready() {
+        List<String> missing = new ArrayList<>();
+        List<String> needed = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 31) {
+            needed.add(Manifest.permission.BLUETOOTH_SCAN);
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION);   // Android 11 et moins : exigée pour chercher en Bluetooth
+        }
+        if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+        for (String p : needed) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+        if (!missing.isEmpty()) {
+            requestPermissions(missing.toArray(new String[0]), REQ_PERMS);
             return false;
         }
         BluetoothAdapter ad = ble.adapter();
@@ -176,156 +290,23 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
 
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
-        if (req != REQ_PERMS) return;
+        if (results.length == 0) return;   // demande interrompue
         for (int r : results) {
             if (r != PackageManager.PERMISSION_GRANTED) {
                 status.setText("Autorisez « Appareils à proximité » dans les réglages de l'app.");
                 return;
             }
         }
-        checkPermissions();
-    }
-
-    // ---------------------------------------------------------------- actions
-
-    private void scan() {
-        if (!checkPermissions() || running) return;
-        btnScan.setEnabled(false);
-        status.setText("Recherche des cartes…");
-        worker.execute(() -> {
-            try {
-                List<Ble.Found> list = ble.scan(4000);
-                ui.post(() -> {
-                    found.clear();
-                    found.addAll(list);
-                    refreshDevices();
-                    int seen = ble.lastScanSeen;
-                    String msg = !list.isEmpty() ? list.size() + " carte(s) trouvée(s) parmi " + seen + " appareils Bluetooth"
-                            : seen == 0 ? "Aucun appareil Bluetooth vu : vérifiez le Bluetooth et les autorisations du téléphone."
-                            : "Aucune carte parmi " + seen + " appareils Bluetooth : l'ESP32 n'annonce pas le banc de test (firmware ?).";
-                    status.setText(msg);
-                    log("Recherche : " + msg);
-                    for (String d : ble.lastScanDetails) log("  vu : " + d);
-                });
-            } catch (Exception e) {
-                ui.post(() -> status.setText("Recherche : " + e.getMessage()));
-            }
-            ui.post(() -> btnScan.setEnabled(true));
-        });
-    }
-
-    private Ble.Found selected() {
-        int i = devices.getSelectedItemPosition();
-        return i >= 0 && i < found.size() ? found.get(i) : null;
-    }
-
-    private void toggleConnection() {
-        if (!checkPermissions() || running) return;
-        if (connected) {
-            worker.execute(() -> {
-                ble.disconnect();
-                onConnectionChanged(false, "Déconnecté");
-            });
-            return;
-        }
-        Ble.Found d = selected();
-        if (d == null) {
-            status.setText("Cherchez d'abord une carte.");
-            return;
-        }
-        prefs.edit().putString("address", d.address).putString("name", d.name).apply();
-        status.setText("Connexion à " + d.name + "…");
-        btnConnect.setEnabled(false);
-        worker.execute(() -> {
-            try {
-                ble.connect(d.address, 10000);
-                JSONObject j = ble.readInfo();
-                onConnectionChanged(true, "Connecté à " + d.name + " (MTU " + ble.mtu() + ")");
-                info(j);
-            } catch (Exception e) {
-                onConnectionChanged(false, "Connexion impossible : " + e.getMessage());
-            }
-        });
-    }
-
-    private void readInfo() {
-        if (!connected || running) return;
-        worker.execute(() -> {
-            try {
-                info(ble.readInfo());
-            } catch (Exception e) {
-                log("État : " + e.getMessage());
-            }
-        });
-    }
-
-    private void toggleRun() {
-        if (running) {
-            tests.requestStop();
-            log("Arrêt demandé (fin de l'étape en cours)…");
-            return;
-        }
-        Ble.Found d = selected();
-        if (d == null || !checkPermissions()) {
-            status.setText("Cherchez d'abord une carte.");
-            return;
-        }
-        Tests.Kind k = Tests.Kind.values()[testList.getSelectedItemPosition()];
-        int n;
-        try {
-            n = Math.max(1, Integer.parseInt(count.getText().toString()));
-        } catch (NumberFormatException e) {
-            n = k.defaultCount;
-        }
-        if ((k == Tests.Kind.OTA_WIFI || k == Tests.Kind.TRANSFERT) && !WifiLink.supported()) {
-            status.setText("Tests Wi-Fi : Android 10 minimum.");
-            return;
-        }
-        final int total = n;
-        running = true;
-        refreshButtons();
-        progress.setProgress(0);
-        summary.setText("");
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // l'écran reste allumé pendant le test
-        worker.execute(() -> {
-            tests.run(k, total, d.address);
-            ui.post(() -> {
-                running = false;
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                onConnectionChanged(ble.isConnected(), ble.isConnected() ? "Connecté" : "Non connecté");
-            });
-        });
-    }
-
-    private void export() {
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("text/csv");
-        i.putExtra(Intent.EXTRA_TITLE, "banc-test-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(new Date()) + ".csv");
-        startActivityForResult(i, REQ_EXPORT);
-    }
-
-    @Override
-    protected void onActivityResult(int req, int result, Intent data) {
-        super.onActivityResult(req, result, data);
-        if (req == REQ_EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
-            try {
-                journal.export(this, data.getData());
-                log("Journal exporté.");
-            } catch (Exception e) {
-                log("Export : " + e.getMessage());
-            }
-        }
+        ready();
     }
 
     // ---------------------------------------------------------------- affichage
 
-    private void refreshDevices() {
+    /** Liste des cartes et état des boutons. Thread de l'écran. */
+    private void showDevices() {
+        int pos = devices.getSelectedItemPosition();
         devices.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, found));
-        refreshButtons();
-    }
-
-    private void refreshButtons() {
+        if (pos >= 0 && pos < found.size()) devices.setSelection(pos);
         btnScan.setEnabled(!running);
         btnConnect.setEnabled(!running);
         btnConnect.setText(connected ? "Déconnecter" : "Connecter");
@@ -334,24 +315,23 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
         devices.setEnabled(!running);
     }
 
-    private void onConnectionChanged(boolean c, String msg) {
+    private void setConnected(boolean c, String msg) {
         ui.post(() -> {
             connected = c;
             status.setText(msg);
-            refreshButtons();
+            showDevices();
         });
     }
 
     @Override public void log(String line) {
+        String stamped = clock.format(new Date()) + "  " + line;
         ui.post(() -> {
-            logLines.add(time.format(new Date()) + "  " + line);
-            while (logLines.size() > MAX_LOG_LINES) logLines.remove(0);
+            logLines.add(stamped);
+            if (logLines.size() > 300) logLines.remove(0);
             log.setText(String.join("\n", logLines));
             logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         });
     }
-
-    // ---------------------------------------------------------------- Tests.Ui
 
     @Override public void progress(int done, int total, int ok, int failed) {
         ui.post(() -> {
@@ -361,29 +341,24 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
     }
 
     @Override public void info(JSONObject j) {
-        String s = j.optString("n") + "  " + j.optString("chip") + "  fw " + j.optString("fw") + " (" + j.optString("b") + ")\n"
+        String s = j.optString("n") + "  " + j.optString("chip") + "  firmware " + j.optString("fw") + "\n"
                 + "partition " + j.optString("part") + (j.optInt("val") == 1 ? " (à valider)" : "")
                 + (j.optString("rbp").isEmpty() ? "" : ", retour arrière depuis " + j.optString("rbp"))
-                + ", démarrages " + j.optInt("boots") + ", dernier : " + j.optString("rst") + "\n"
+                + ", démarrages " + j.optInt("boots") + " (dernier : " + j.optString("rst") + ")\n"
                 + "RAM libre " + j.optInt("heap") / 1024 + " Ko (min " + j.optInt("hmin") / 1024 + " Ko), piles restantes app "
                 + j.optInt("st_app") + " / wifi " + j.optInt("st_wifi") + " / ble " + j.optInt("st_ble") + " o\n"
                 + "connexions " + j.optInt("conn") + ", coupures " + j.optInt("disc") + " " + j.optJSONArray("why")
                 + ", MTU " + j.optInt("mtu") + ", intervalle " + j.optString("itv") + " ms, signal " + j.optInt("rssi") + " dBm\n"
-                + "Wi-Fi de l'ESP32 : " + (j.optInt("wifi") != 0 ? "ouvert" : "fermé") + "\n"
-                + "dernière mise à jour : " + j.optString("ota");
+                + "Wi-Fi " + (j.optInt("wifi") != 0 ? "ouvert" : "fermé") + ", dernière mise à jour : " + j.optString("ota");
         ui.post(() -> info.setText(s));
     }
 
-    // ---------------------------------------------------------------- Ble.Listener
+    // ---------------------------------------------------------------- Ble.Listener (thread Bluetooth)
 
     @Override public void onLinkLost(String why) {
         if (!running) log("Liaison perdue : " + why);
-        onConnectionChanged(false, "Liaison perdue");
+        setConnected(false, "Liaison perdue");
     }
 
     @Override public void onData(byte[] packet) { tests.onData(packet); }
-
-    @Override public void onEvent(String text) {
-        if (text.startsWith("WIFI_CLOSED")) log("L'ESP32 a fermé son Wi-Fi.");
-    }
 }

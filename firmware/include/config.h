@@ -1,54 +1,44 @@
-// config.h — tous les réglages du firmware de test.
+// config.h — réglages du firmware et contrat avec l'app (voir docs/protocole.md).
 #pragma once
 
-#define FW_VERSION "1.0.7"
+#define FW_VERSION "2.0.0"
+
+// ---------------------------------------------------------------- contrat avec l'app (Ble.java, Tests.java)
+#define UUID_SERVICE  "b5a10001-7c1e-4f3b-a8d2-6e9b3c5f0e01"
+#define UUID_CTRL     "b5a10002-7c1e-4f3b-a8d2-6e9b3c5f0e01"  // write + notify : commandes et réponses texte
+#define UUID_OTA_DATA "b5a10003-7c1e-4f3b-a8d2-6e9b3c5f0e01"  // write sans réponse : morceaux de firmware
+#define UUID_DATA     "b5a10004-7c1e-4f3b-a8d2-6e9b3c5f0e01"  // notify : flux de test
+#define UUID_INFO     "b5a10005-7c1e-4f3b-a8d2-6e9b3c5f0e01"  // read : état en JSON
+#define NAME_PREFIX   "BancTest-"                             // + 4 chiffres hexa de l'adresse
+#define OTA_KEY       "banc-test-ota"                         // demandée pour toute mise à jour
+#define WIFI_PORT     3333
+#define TEST_SEED     0x2545F491                              // générateur des données Wi-Fi (xorshift32)
+#define BLE_MAX_VALUE 512                                     // taille maximale d'une valeur BLE
 
 // ---------------------------------------------------------------- Bluetooth
-// Nom annoncé : BLE_NAME_PREFIX + 4 chiffres hexa de l'adresse (ex. « BancTest-1A2B »),
-// pour distinguer plusieurs cartes.
-#define BLE_NAME_PREFIX "BancTest-"
-// Intervalle d'annonce : plus long = moins de courant, découverte un peu plus lente.
-#define BLE_ADV_INTERVAL_MS 250
-// Puissance d'émission Bluetooth (dBm). Plus bas = moins de courant. Sur les ESP32-C3 Super Mini,
-// une puissance élevée empêche souvent la radio d'émettre (défaut connu de ces cartes).
-#define BLE_TX_POWER_DBM 3
-// Intervalle de connexion normal (unités de 1,25 ms) : 30-50 ms laisse du temps radio
-// aux autres appareils Bluetooth du téléphone.
-#define BLE_CONN_MIN 24
+#define BLE_TX_POWER_DBM 3          // bas : moins de courant, et les C3 Super Mini saturent à pleine puissance
+#define BLE_ADV_INTERVAL_MS 250     // annonce : plus long = moins de courant
+#define BLE_CONN_MIN 24             // intervalle normal 30-50 ms (unités de 1,25 ms) : ménage le téléphone
 #define BLE_CONN_MAX 40
-// Pendant une mise à jour : 7,5-15 ms pour aller plus vite.
-#define BLE_CONN_FAST_MIN 6
-#define BLE_CONN_FAST_MAX 12
-// Coupure si plus rien n'est reçu pendant 4 s (unités de 10 ms).
-#define BLE_SUPERVISION_TIMEOUT 400
+#define BLE_FAST_MIN 6              // pendant une mise à jour : 7,5-15 ms
+#define BLE_FAST_MAX 12
+#define BLE_TIMEOUT 400             // coupure après 4 s sans nouvelles (unités de 10 ms)
 
 // ---------------------------------------------------------------- mise à jour
-// Clé demandée pour toute mise à jour (BLE et Wi-Fi). Identique dans l'app (Proto.java).
-#define OTA_KEY "banc-test-ota"
-// Octets reçus entre deux accusés de réception (BLE). Limité aussi par la file d'attente.
-#define OTA_WINDOW_MAX 4096
-// Abandon si aucune donnée pendant ce délai.
-#define OTA_IDLE_TIMEOUT_MS 15000
-// Après une mise à jour, le nouveau firmware doit voir l'app se connecter dans ce délai,
-// sinon l'ESP32 redémarre et revient à l'ancien firmware.
-#define OTA_VALIDATE_TIMEOUT_MS 120000
+#define OTA_WINDOW_MAX 4096         // octets BLE entre deux accusés de réception
+#define OTA_IDLE_MS 15000           // abandon si plus rien n'arrive
+#define OTA_VALIDATE_MS 120000      // un nouveau firmware non validé par l'app est abandonné après ce délai
 
 // ---------------------------------------------------------------- Wi-Fi (point d'accès temporaire)
-#define WIFI_PORT 3333
-// Puissance Wi-Fi réduite : même défaut des C3 Super Mini (Wi-Fi muet à pleine puissance).
 #define WIFI_TX_POWER WIFI_POWER_8_5dBm
 #define WIFI_CHANNEL 6
-// Le point d'accès se ferme après ce délai sans activité.
-#define WIFI_IDLE_TIMEOUT_MS 120000
+#define WIFI_IDLE_MS 120000         // fermeture après ce délai sans activité
+#define WIFI_STALL_MS 10000         // abandon d'un envoi ou d'une réception bloqués
 
-// ---------------------------------------------------------------- système
-#define CPU_MHZ 160
-// Rappel périodique de l'état Bluetooth sur le port série (0 = jamais)
-#define STATUS_PRINT_MS 5000
-// Tâches : pile (octets), priorité
+// ---------------------------------------------------------------- FreeRTOS
+#define APP_QUEUE_LEN 16            // messages de la pile Bluetooth vers la tâche app (~520 octets chacun)
 #define APP_TASK_STACK 6144
 #define APP_TASK_PRIO 3
 #define WIFI_TASK_STACK 6144
 #define WIFI_TASK_PRIO 2
-// File de messages BLE -> tâche principale (chaque message fait ~520 octets)
-#define APP_QUEUE_LEN 16
+#define CPU_MHZ 160

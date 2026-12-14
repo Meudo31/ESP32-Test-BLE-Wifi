@@ -276,6 +276,7 @@ final class Tests {
         long t0 = SystemClock.elapsedRealtime();
         String r;
         String note = "";
+        String lostReply = null;
         if (viaWifi) {
             try {
                 r = otaWifi(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
@@ -286,6 +287,7 @@ final class Tests {
                 ui.log("  réponse Wi-Fi perdue (" + e.getMessage() + "), vérification par Bluetooth…");
                 r = null;
                 note = " (réponse Wi-Fi perdue, installation confirmée par Bluetooth)";
+                lostReply = e.getMessage();
             }
         } else {
             r = otaBle(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
@@ -295,7 +297,12 @@ final class Tests {
         JSONObject j = afterReboot(2500, 8);
         String part1 = j.optString("part");
         Kind k = viaWifi ? Kind.OTA_WIFI : Kind.OTA_BLE;
-        if (part1.equals(part0)) throw new IOException("toujours sur " + part0 + " : le nouveau firmware n'a pas démarré");
+        if (part1.equals(part0)) {
+            String why = lostReply != null ? " (erreur Wi-Fi : " + lostReply + ")" : "";
+            String last = j.optString("ota");
+            throw new IOException("toujours sur " + part0 + " : le nouveau firmware n'a pas démarré" + why
+                    + (last.isEmpty() ? "" : ", ESP32 : " + last));
+        }
         if (j.optInt("val") != 0) throw new IOException("nouveau firmware pas encore validé");
         if (j.optInt("boots") != boots0 + 1) ui.log("  (compteur de démarrages : " + boots0 + " → " + j.optInt("boots") + ")");
         pass(k, n, ms, img.length, part0 + " → " + part1 + note);

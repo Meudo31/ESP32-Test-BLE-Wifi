@@ -40,8 +40,8 @@ static void fill(uint8_t *buf, size_t n, uint32_t &seed) {
 }
 
 // Lit une ligne terminée par \n (sans le \n). false si délai dépassé ou ligne trop longue.
-static bool readLine(WiFiClient &c, char *line, size_t max, uint32_t timeoutMs) {
-  size_t n = 0;
+// n = caractères déjà reçus : un appel suivant reprend la ligne là où elle en était.
+static bool readLine(WiFiClient &c, char *line, size_t max, uint32_t timeoutMs, size_t &n) {
   uint32_t t0 = millis();
   while (millis() - t0 < timeoutMs && c.connected()) {
     int ch = c.read();
@@ -51,10 +51,14 @@ static bool readLine(WiFiClient &c, char *line, size_t max, uint32_t timeoutMs) 
     }
     if (ch == '\n') {
       line[n] = 0;
+      n = 0;
       return true;
     }
     if (ch != '\r') {
-      if (n + 1 >= max) return false;
+      if (n + 1 >= max) {
+        n = 0;
+        return false;
+      }
       line[n++] = (char)ch;
     }
   }
@@ -88,11 +92,13 @@ static void handleOta(WiFiClient &c, unsigned long size, const char *md5, const 
     c.printf("ERR %s\n", err);
     return;
   }
-  c.print("OK\n");
+  size_t w = c.print("OK\n");
+  Serial.printf("[WIFI] OK envoye (%u octets), reception du firmware...\n", (unsigned)w);
   size_t left = size;
   while (left > 0) {
     int n = readSome(c, buf, min(left, BUF_SIZE), 10000);
     if (n <= 0) {
+      Serial.printf("[WIFI] Plus rien recu apres %u / %lu octets\n", (unsigned)(size - left), size);
       otaAbort(OTA_WIFI, "transfert Wi-Fi interrompu");
       statsOtaResult("wifi", false, millis() - t0, "interrompu");
       return;
@@ -145,12 +151,27 @@ static void handleUp(WiFiClient &c, unsigned long bytes, uint8_t *buf, uint8_t *
   c.print(same ? "DONE\n" : "ERR donnees corrompues\n");
 }
 
-static void serveClient(WiFiClient &c, uint8_t *buf, uint8_t *ref) {
+static void serveClient(WiFiServer &server, WiFiClient &c, uint8_t *buf, uint8_t *ref) {
   c.setNoDelay(true);
   char line[128];
   while (c.connected() && !s_closeRequest) {
-    if (!readLine(c, line, sizeof line, 30000)) return;
+    // Attente de commande par tranches courtes : si le téléphone ouvre une nouvelle connexion
+    // (l'ancienne est morte sans prévenir), on abandonne l'ancienne au lieu de bloquer.
+    bool got = false;
+    size_t n0 = 0;
+    for (int i = 0; i < 30 && !got && c.connected(); i++) {
+      got = readLine(c, line, sizeof line, 1000, n0);
+      if (!got && server.hasClient()) {
+        Serial.println("[WIFI] Nouvelle connexion : l'ancienne est abandonnee");
+        return;
+      }
+    }
+    if (!got) {
+      Serial.println("[WIFI] Aucune commande recue : connexion fermee");
+      return;
+    }
     s_lastActivity = millis();
+    Serial.printf("[WIFI] Commande : %.60s\n", line);
     unsigned long n = 0;
     char md5[40] = "", key[40] = "";
     if (sscanf(line, "OTA %lu %39s %39s", &n, md5, key) == 3) {
@@ -180,8 +201,10 @@ static void wifiTask(void *) {
     while (buf && ref && !s_closeRequest && millis() - s_lastActivity < WIFI_IDLE_TIMEOUT_MS) {
       WiFiClient c = server.accept();
       if (c) {
-        serveClient(c, buf, ref);
+        Serial.printf("[WIFI] Client %s connecte\n", c.remoteIP().toString().c_str());
+        serveClient(server, c, buf, ref);
         c.stop();
+        Serial.println("[WIFI] Client deconnecte");
         if (s_restart) {
           vTaskDelay(pdMS_TO_TICKS(1000));
           ESP.restart();
@@ -197,8 +220,25 @@ static void wifiTask(void *) {
     WiFi.mode(WIFI_OFF);   // libère la RAM et coupe la radio Wi-Fi
     s_open = false;
     s_closeRequest = false;
-    Serial.println("[WIFI] Point d'acces ferme");
+    Serial.printf("[WIFI] Point d'acces ferme, RAM libre %u\n", (unsigned)ESP.getFreeHeap());
     bleNotifyCtrl("WIFI_CLOSED");
+  }
+}
+
+// Journal des arrivées / départs du téléphone sur le point d'accès (diagnostic).
+static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
+  switch (ev) {
+    case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
+      Serial.println("[WIFI] Telephone associe au point d'acces");
+      break;
+    case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
+      Serial.printf("[WIFI] Telephone parti (raison %u)\n", info.wifi_ap_stadisconnected.reason);
+      break;
+    case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED:
+      Serial.println("[WIFI] Adresse IP donnee au telephone");
+      break;
+    default:
+      break;
   }
 }
 
@@ -218,6 +258,7 @@ void wifiInit() {
   }
   p.end();
   WiFi.persistent(false);   // ne rien écrire dans la flash du Wi-Fi
+  WiFi.onEvent(onWifiEvent);
   xTaskCreate(wifiTask, "wifi", WIFI_TASK_STACK, nullptr, WIFI_TASK_PRIO, &s_task);
 }
 
@@ -234,7 +275,7 @@ const char *wifiOpen(char *ssid, size_t ssidLen, char *pass, size_t passLen) {
     return "point d'acces refuse";
   }
   WiFi.setTxPower(WIFI_TX_POWER);
-  Serial.printf("[WIFI] Point d'acces %s ouvert\n", s_ssid);
+  Serial.printf("[WIFI] Point d'acces %s ouvert, RAM libre %u\n", s_ssid, (unsigned)ESP.getFreeHeap());
   s_open = true;
   s_closeRequest = false;
   xTaskNotifyGive(s_task);

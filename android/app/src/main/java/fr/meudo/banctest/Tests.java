@@ -176,9 +176,24 @@ final class Tests {
         throw last != null ? last : new IOException("arrêté");
     }
 
+    /**
+     * Fin d'un échange Wi-Fi : laisse partir la fermeture TCP avant de quitter le réseau,
+     * sinon l'ESP32 garde une connexion fantôme.
+     */
+    private void wifiDone() {
+        try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        wifi.release();
+    }
+
     /** Après un échec : se reconnecter pour continuer la série. */
     private boolean recover() throws InterruptedException {
-        wifi.release();
+        wifiDone();
+        // Repartir d'un point d'accès neuf : l'essai suivant ne dépend pas de l'état laissé par l'échec.
+        try {
+            if (ble.isConnected() && ble.command("WIFI_OFF", 3000).equals("OK")) {
+                for (int k = 0; k < 10 && ble.readInfo().optInt("wifi") != 0; k++) Thread.sleep(500);
+            }
+        } catch (IOException ignored) { }
         streamOn = false;
         try {
             if (!ble.isConnected()) connectRetry(6, 2000);
@@ -327,7 +342,7 @@ final class Tests {
             OutputStream out = s.getOutputStream();
             InputStream in = s.getInputStream();
             out.write(WifiLink.line("OTA " + declared + " " + md5 + " " + key));
-            String a = WifiLink.readLine(in);
+            String a = WifiLink.readLine(in, "réponse OK de l'ESP32 à la commande OTA");
             if (!a.equals("OK")) return a;
             int off = 0;
             while (off < img.length) {
@@ -341,10 +356,10 @@ final class Tests {
                 off += n;
             }
             out.flush();
-            String end = WifiLink.readLine(in);
+            String end = WifiLink.readLine(in, "réponse DONE après l'envoi");
             return end.equals("DONE") ? null : end;
         } finally {
-            wifi.release();
+            wifiDone();
         }
     }
 
@@ -416,7 +431,7 @@ final class Tests {
             // ESP32 -> téléphone
             long t0 = SystemClock.elapsedRealtime();
             out.write(WifiLink.line("DOWN " + size));
-            if (!WifiLink.readLine(in).equals("OK")) throw new IOException("DOWN refusé");
+            if (!WifiLink.readLine(in, "réponse OK à DOWN").equals("OK")) throw new IOException("DOWN refusé");
             Proto.XorShift gen = new Proto.XorShift();
             int left = size;
             boolean same = true;
@@ -433,7 +448,7 @@ final class Tests {
             // téléphone -> ESP32
             t0 = SystemClock.elapsedRealtime();
             out.write(WifiLink.line("UP " + size));
-            if (!WifiLink.readLine(in).equals("OK")) throw new IOException("UP refusé");
+            if (!WifiLink.readLine(in, "réponse OK à UP").equals("OK")) throw new IOException("UP refusé");
             gen = new Proto.XorShift();
             left = size;
             while (left > 0) {
@@ -443,7 +458,7 @@ final class Tests {
                 left -= k;
             }
             out.flush();
-            String end = WifiLink.readLine(in);
+            String end = WifiLink.readLine(in, "réponse DONE à UP");
             long up = SystemClock.elapsedRealtime() - t0;
             if (!end.equals("DONE")) throw new IOException("envoi : " + end);
             out.write(WifiLink.line("QUIT"));

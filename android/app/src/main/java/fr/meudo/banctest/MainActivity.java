@@ -369,6 +369,7 @@ public class MainActivity extends Activity implements Ble.Listener, Tests.Ui {
                 + j.optInt("st_app") + " / wifi " + j.optInt("st_wifi") + " / ble " + j.optInt("st_ble") + " o\n"
                 + "connexions " + j.optInt("conn") + ", coupures " + j.optInt("disc") + " " + j.optJSONArray("why")
                 + ", MTU " + j.optInt("mtu") + ", intervalle " + j.optString("itv") + " ms, signal " + j.optInt("rssi") + " dBm\n"
+                + "Wi-Fi de l'ESP32 : " + (j.optInt("wifi") != 0 ? "ouvert" : "fermé") + "\n"
                 + "dernière mise à jour : " + j.optString("ota");
         ui.post(() -> info.setText(s));
     }

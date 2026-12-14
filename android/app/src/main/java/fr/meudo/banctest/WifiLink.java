@@ -119,6 +119,15 @@ final class WifiLink {
         }
     }
 
+    /** Lit une ligne ; what dit ce qu'on attendait, pour un message d'erreur utile. */
+    static String readLine(InputStream in, String what) throws IOException {
+        try {
+            return readLine(in);
+        } catch (java.net.SocketTimeoutException e) {
+            throw new IOException("pas de " + what + " (délai dépassé)");
+        }
+    }
+
     static String readLine(InputStream in) throws IOException {
         StringBuilder sb = new StringBuilder();
         while (true) {

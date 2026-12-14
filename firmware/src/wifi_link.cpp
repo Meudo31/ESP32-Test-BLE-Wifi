@@ -43,7 +43,7 @@ static void fill(uint8_t *buf, size_t n, uint32_t &seed) {
 // n = caractères déjà reçus : un appel suivant reprend la ligne là où elle en était.
 static bool readLine(WiFiClient &c, char *line, size_t max, uint32_t timeoutMs, size_t &n) {
   uint32_t t0 = millis();
-  while (millis() - t0 < timeoutMs && c.connected()) {
+  while (millis() - t0 < timeoutMs && c.connected() && !s_closeRequest) {
     int ch = c.read();
     if (ch < 0) {
       vTaskDelay(pdMS_TO_TICKS(5));
@@ -69,7 +69,7 @@ static bool readLine(WiFiClient &c, char *line, size_t max, uint32_t timeoutMs, 
 static int readSome(WiFiClient &c, uint8_t *buf, size_t len, uint32_t timeoutMs) {
   size_t got = 0;
   uint32_t t0 = millis();
-  while (got < len && millis() - t0 < timeoutMs) {
+  while (got < len && millis() - t0 < timeoutMs && !s_closeRequest) {
     int a = c.available();
     if (a <= 0) {
       if (!c.connected()) break;

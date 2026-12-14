@@ -356,6 +356,9 @@ final class Tests {
                 off += n;
             }
             out.flush();
+            // Android garde beaucoup de données en tampon : l'ESP32 n'a peut-être reçu qu'une partie
+            // quand flush() rend la main. On attend DONE le temps qu'il finisse de tout recevoir.
+            s.setSoTimeout(WifiLink.finishTimeoutMs(img.length));
             String end = WifiLink.readLine(in, "réponse DONE après l'envoi");
             return end.equals("DONE") ? null : end;
         } finally {
@@ -458,6 +461,7 @@ final class Tests {
                 left -= k;
             }
             out.flush();
+            s.setSoTimeout(WifiLink.finishTimeoutMs(size));   // voir otaWifi
             String end = WifiLink.readLine(in, "réponse DONE à UP");
             long up = SystemClock.elapsedRealtime() - t0;
             if (!end.equals("DONE")) throw new IOException("envoi : " + end);

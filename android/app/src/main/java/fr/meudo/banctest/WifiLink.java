@@ -119,6 +119,11 @@ final class WifiLink {
         }
     }
 
+    /** Délai d'attente de la réponse finale après un envoi : 30 s + temps d'envoi à 10 Ko/s (très prudent). */
+    static int finishTimeoutMs(long bytes) {
+        return (int) Math.min(300_000, 30_000 + bytes / 10);
+    }
+
     /** Lit une ligne ; what dit ce qu'on attendait, pour un message d'erreur utile. */
     static String readLine(InputStream in, String what) throws IOException {
         try {

@@ -13,6 +13,8 @@
 
     <!-- Wi-Fi temporaire de l'ESP32 (Android 10 et plus) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Verrou Wi-Fi « faible latence » pendant les tests Wi-Fi seulement -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

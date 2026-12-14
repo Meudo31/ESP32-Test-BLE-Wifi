@@ -24,12 +24,15 @@ import java.util.concurrent.TimeUnit;
 final class WifiLink {
 
     private final ConnectivityManager cm;
+    private final android.net.wifi.WifiManager wm;
+    private android.net.wifi.WifiManager.WifiLock lock;
     private ConnectivityManager.NetworkCallback callback;
     private volatile Network network;
     private String joinedSsid;
 
     WifiLink(Context ctx) {
         cm = (ConnectivityManager) ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        wm = (android.net.wifi.WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
     }
 
     static boolean supported() { return Build.VERSION.SDK_INT >= 29; }
@@ -77,6 +80,15 @@ final class WifiLink {
             throw new IOException("connexion au Wi-Fi de l'ESP32 refusée");
         }
         joinedSsid = ssid;
+        // Empêche l'économie d'énergie Wi-Fi du téléphone pendant les échanges (débit régulier).
+        // Pris seulement pendant la liaison avec l'ESP32 et rendu par release().
+        try {
+            if (wm != null && lock == null && Build.VERSION.SDK_INT >= 29) {
+                lock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "banctest");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+            }
+        } catch (RuntimeException ignored) { lock = null; }
     }
 
     /** Ouvre une connexion TCP vers l'ESP32 par ce réseau (et lui seul). */
@@ -110,6 +122,11 @@ final class WifiLink {
 
     /** Libère le réseau : le téléphone revient à son Wi-Fi habituel. */
     void release() {
+        android.net.wifi.WifiManager.WifiLock l = lock;
+        lock = null;
+        if (l != null) {
+            try { l.release(); } catch (RuntimeException ignored) { }
+        }
         ConnectivityManager.NetworkCallback cb = callback;
         callback = null;
         network = null;

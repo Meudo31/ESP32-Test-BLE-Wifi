@@ -120,6 +120,9 @@ static void handleOta(WiFiClient &c, unsigned long size, const char *md5, const 
   }
   c.print("DONE\n");
   c.flush();
+  // Laisse le téléphone lire DONE et fermer lui-même avant le redémarrage (2 s au plus).
+  uint32_t t1 = millis();
+  while (c.connected() && millis() - t1 < 2000) vTaskDelay(pdMS_TO_TICKS(20));
   s_restart = true;
 }
 
@@ -129,8 +132,23 @@ static void handleDown(WiFiClient &c, unsigned long bytes, uint8_t *buf) {
   while (bytes > 0 && c.connected()) {
     size_t n = min((size_t)bytes, BUF_SIZE);
     fill(buf, n, seed);
-    size_t w = c.write(buf, n);
-    if (w != n) return;
+    // write() peut n'envoyer qu'une partie si le téléphone lit lentement : on continue
+    // tant que ça avance, et on abandonne après 10 s sans progrès.
+    size_t done = 0;
+    uint32_t t0 = millis();
+    while (done < n && c.connected() && !s_closeRequest && millis() - t0 < 10000) {
+      size_t w = c.write(buf + done, n - done);
+      if (w > 0) {
+        done += w;
+        t0 = millis();
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(10));
+      }
+    }
+    if (done != n) {
+      Serial.printf("[WIFI] DOWN bloque : le telephone ne lit plus (%lu octets restants)\n", bytes);
+      return;
+    }
     bytes -= n;
     s_lastActivity = millis();
   }

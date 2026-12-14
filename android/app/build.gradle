@@ -10,8 +10,8 @@ android {
         applicationId 'fr.meudo.banctest'
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName '1.5'
+        versionCode 7
+        versionName '1.6'
     }
 
     // Clé de signature fixe, enregistrée dans le dépôt : chaque nouvelle version

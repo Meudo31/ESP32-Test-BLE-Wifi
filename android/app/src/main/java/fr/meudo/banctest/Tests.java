@@ -50,6 +50,7 @@ final class Tests {
     private final Context ctx;
     private final Ble ble;
     private final WifiLink wifi;
+    private volatile boolean wifiSentAll;   // otaWifi : tout le firmware est parti
     private final Journal journal;
     private final Ui ui;
     private final Random rnd = new Random();
@@ -273,8 +274,23 @@ final class Tests {
         String part0 = lastInfo.optString("part");
         int boots0 = lastInfo.optInt("boots");
         long t0 = SystemClock.elapsedRealtime();
-        if (viaWifi) otaWifi(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
-        else otaBle(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
+        String r;
+        String note = "";
+        if (viaWifi) {
+            try {
+                r = otaWifi(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
+            } catch (IOException e) {
+                // Tout est parti mais la réponse DONE s'est perdue (ex. Wi-Fi coupé par le redémarrage) :
+                // le Bluetooth dira, après le redémarrage, si le firmware a bien été installé.
+                if (!wifiSentAll) throw e;
+                ui.log("  réponse Wi-Fi perdue (" + e.getMessage() + "), vérification par Bluetooth…");
+                r = null;
+                note = " (réponse Wi-Fi perdue, installation confirmée par Bluetooth)";
+            }
+        } else {
+            r = otaBle(img, img.length, Proto.md5(img, img.length), Proto.OTA_KEY, -1);
+        }
+        if (r != null) throw new IOException("refusé par l'ESP32 : " + r);
         long ms = SystemClock.elapsedRealtime() - t0;
         JSONObject j = afterReboot(2500, 8);
         String part1 = j.optString("part");
@@ -282,7 +298,7 @@ final class Tests {
         if (part1.equals(part0)) throw new IOException("toujours sur " + part0 + " : le nouveau firmware n'a pas démarré");
         if (j.optInt("val") != 0) throw new IOException("nouveau firmware pas encore validé");
         if (j.optInt("boots") != boots0 + 1) ui.log("  (compteur de démarrages : " + boots0 + " → " + j.optInt("boots") + ")");
-        pass(k, n, ms, img.length, part0 + " → " + part1);
+        pass(k, n, ms, img.length, part0 + " → " + part1 + note);
     }
 
     /**
@@ -337,6 +353,7 @@ final class Tests {
         String r = ble.command("WIFI_ON", 8000);
         if (!r.startsWith("WIFI ")) return r;
         String[] p = r.split(" ");
+        wifiSentAll = false;
         wifi.join(p[1], p[2], 60000);
         try (Socket s = wifi.open(Integer.parseInt(p[3]), 20000)) {
             OutputStream out = s.getOutputStream();
@@ -356,6 +373,7 @@ final class Tests {
                 off += n;
             }
             out.flush();
+            wifiSentAll = cutAt < 0;
             // Android garde beaucoup de données en tampon : l'ESP32 n'a peut-être reçu qu'une partie
             // quand flush() rend la main. On attend DONE le temps qu'il finisse de tout recevoir.
             s.setSoTimeout(WifiLink.finishTimeoutMs(img.length));
